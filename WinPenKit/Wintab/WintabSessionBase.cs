@@ -9,7 +9,7 @@ namespace WinPenKit.Wintab;
 /// packet queue, logging, and P/Invoke helpers. Subclasses implement
 /// context creation and coordinate conversion.
 /// </summary>
-internal abstract class WintabSessionBase : IPenSession, Diagnostics.IPacketCounts
+internal abstract class WintabSessionBase : IPenSession, Diagnostics.IPacketCounts, Diagnostics.IWintabQueue
 {
     private WintabMessagePump? _pump;
     private IntPtr _hCtx;
@@ -43,6 +43,71 @@ internal abstract class WintabSessionBase : IPenSession, Diagnostics.IPacketCoun
 
     /// <inheritdoc />
     public long PointsDelivered => Interlocked.Read(ref _delivered);
+
+    private long _queueOverflows;
+    private int _requestedQueueSize;
+
+    /// <inheritdoc />
+    public long QueueOverflows => Interlocked.Read(ref _queueOverflows);
+
+    /// <inheritdoc />
+    public int QueueSize
+    {
+        get
+        {
+            if (_hCtx == IntPtr.Zero) return 0;
+            try { return WintabNative.WTQueueSizeGet(_hCtx); }
+            catch (Exception ex) { Log($"WTQueueSizeGet failed: {ex.Message}"); return 0; }
+        }
+    }
+
+    /// <inheritdoc />
+    public int RequestedQueueSize
+    {
+        get => _requestedQueueSize;
+        set
+        {
+            _requestedQueueSize = Math.Max(0, value);
+            ApplyQueueSize();
+        }
+    }
+
+    /// <summary>Wintab's <c>TPS_QUEUE_ERR</c> status bit.</summary>
+    private const uint TpsQueueErr = 0x0002;
+
+    /// <summary>
+    /// Ask the driver for <see cref="RequestedQueueSize"/>, halving on refusal.
+    /// </summary>
+    /// <remarks>
+    /// A refused <c>WTQueueSizeSet</c> leaves the context with no queue at all, which would
+    /// look exactly like a tablet that stopped reporting. So the request is never left refused:
+    /// it is halved until accepted, and the last resort is the default of 8.
+    /// </remarks>
+    private void ApplyQueueSize()
+    {
+        if (_hCtx == IntPtr.Zero || _requestedQueueSize <= 0) return;
+
+        try
+        {
+            for (int n = _requestedQueueSize; n >= 8; n /= 2)
+            {
+                if (WintabNative.WTQueueSizeSet(_hCtx, n))
+                {
+                    Log($"Queue size set to {n} (asked for {_requestedQueueSize}); " +
+                        $"driver reports {WintabNative.WTQueueSizeGet(_hCtx)}");
+                    return;
+                }
+            }
+
+            bool fallback = WintabNative.WTQueueSizeSet(_hCtx, 8);
+            Log($"Queue size: every request from {_requestedQueueSize} down was refused; " +
+                $"fallback to 8 {(fallback ? "accepted" : "also refused")}");
+        }
+        catch (Exception ex)
+        {
+            Log($"Queue size failed: {ex.Message}");
+        }
+    }
 
     /// <summary>
     /// The pump's hidden window, or zero before <see cref="Start"/>. Diagnostics only.
@@ -104,6 +169,7 @@ internal abstract class WintabSessionBase : IPenSession, Diagnostics.IPacketCoun
         }
 
         LogContexts("after opening");
+        ApplyQueueSize();
 
         IsRunning = true;
         return null;
@@ -218,6 +284,7 @@ internal abstract class WintabSessionBase : IPenSession, Diagnostics.IPacketCoun
             return;
         }
 
+        ApplyQueueSize();
         IsRunning = true;
         Log("Context reopened; the pen should work again.");
         LogContexts("after reopening");
@@ -456,6 +523,7 @@ internal abstract class WintabSessionBase : IPenSession, Diagnostics.IPacketCoun
             // asked to answer. Interlocked because this runs on the pump thread and is read
             // from whichever thread asks.
             Interlocked.Increment(ref _fromDriver);
+            if ((pkt.pkStatus & TpsQueueErr) != 0) Interlocked.Increment(ref _queueOverflows);
 
             // Before the capture region, deliberately. The blind spot this probe exists to
             // investigate is a gap in which the region discarded every packet, so a clock
@@ -518,7 +586,8 @@ internal abstract class WintabSessionBase : IPenSession, Diagnostics.IPacketCoun
                 // See WintabEpochProbe, and testdata/wintab-epoch-probe.csv for the readings.
                 Source: Api,
                 TimestampMicroseconds: PenTimestamp.FromSystemTicks(
-                    pkt.pkTime, Environment.TickCount64)));
+                    pkt.pkTime, Environment.TickCount64),
+                SerialNumber: pkt.pkSerialNumber));
 
             _hasNewData = true;
         }

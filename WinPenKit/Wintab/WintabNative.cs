@@ -57,4 +57,15 @@ internal static partial class WintabNative
     [DllImport("Wintab32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool WTPacket(IntPtr hCtx, uint serialNumber, IntPtr pktBuf);
+
+    // ── Queue ────────────────────────────────────────────────────
+
+    [DllImport("Wintab32.dll")]
+    internal static extern int WTQueueSizeGet(IntPtr hCtx);
+
+    /// <remarks>Discards every packet already queued, and on failure leaves the context with
+    /// no queue at all, so a caller must try a smaller size rather than carry on.</remarks>
+    [DllImport("Wintab32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool WTQueueSizeSet(IntPtr hCtx, int nPkts);
 }
