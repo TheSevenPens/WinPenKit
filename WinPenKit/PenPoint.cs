@@ -104,7 +104,24 @@ public readonly record struct PenPoint(
     /// supplied nothing. The session does not substitute its own clock, because that would
     /// measure when this library got around to reading the packet.</para>
     /// </remarks>
-    long TimestampMicroseconds)
+    long TimestampMicroseconds,
+
+    /// <summary>
+    /// The driver's serial number for this packet: Wintab's <c>pkSerialNumber</c>. 0 on the
+    /// pointer backends, which have no equivalent.
+    /// </summary>
+    /// <remarks>
+    /// <para>Wintab numbers each packet it queues for a context, so a serial that skips is a
+    /// packet the driver queued and this session never read, usually because the queue
+    /// overflowed. That is loss between the driver and the application; it cannot show reports
+    /// the tablet sent that the driver dropped or merged before queuing.</para>
+    /// <para>Counted before the capture region, so a gap here is never a point the region
+    /// discarded: read <see cref="Diagnostics.IPacketCounts"/> alongside it. Serials wrap at
+    /// 2^32.</para>
+    /// <para>Optional and last so that existing constructors keep compiling; a backend that
+    /// does not set it reports 0, which is not a serial.</para>
+    /// </remarks>
+    uint SerialNumber = 0)
 {
     // These five decode the Wintab encoding -- (action << 16) | buttonNumber -- and nothing
     // here knows whether that is the encoding in hand. The five pointer backends set only
